@@ -75,6 +75,7 @@ type creditModel struct {
 	Shared     bool
 	Serving    bool   // in the device's current report and the device serves now: others can use it
 	Paused     bool   // in PUT /v1/listings: nobody gets it, not even the owner
+	Stands     bool   // it is on the market, also when it is paused and nobody can use it until that ends
 	OwnerOnly  bool   // others never get it, shared or not: see Server.onlyForOwner
 	Undecided  bool   // it is not loaded, so the device has not said yet whether others get it
 	NotOffered string // why accounts that do not know the device cannot use it although it serves it; "" when OwnerOnly says it
@@ -264,7 +265,7 @@ func (a *accounts) creditsPage(w http.ResponseWriter, r *http.Request, sess stor
 
 	data["Devices"], data["Keys"], data["Groups"] = devices, keys, a.s.groupsEnabled()
 	offering := slices.ContainsFunc(devices, func(d creditDevice) bool {
-		return slices.ContainsFunc(d.Models, func(m creditModel) bool { return m.Shared })
+		return slices.ContainsFunc(d.Models, func(m creditModel) bool { return m.Stands })
 	})
 	data["Offering"] = offering
 	if offering { // again, since the button was used
@@ -390,7 +391,7 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 			}
 		}
 		for _, l := range ls { // a model shared or given a price earlier can be changed while its device is away
-			if l.Node == k.Name && !have[l.Model] && (offered(l) || l.Price > 0) {
+			if l.Node == k.Name && !have[l.Model] && (l.Visibility == store.VisibilityMarket || l.Price > 0) {
 				have[l.Model] = true
 				ids = append(ids, l.Model)
 			}
@@ -403,7 +404,8 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 			l := listings[k.Name+"\x00"+id]
 			mo, reported := live[k.ID][id]
 			m := creditModel{ID: shareBlock(k.ID, id), Model: id, Shared: offered(l), Serving: d.Online && d.Wait == nil && reported,
-				Paused: l.ID != 0 && !l.Enabled, OwnerOnly: reported && a.s.onlyForOwner(mo), Undecided: reported && a.s.undecided(mo)}
+				Paused: l.ID != 0 && !l.Enabled, Stands: l.Visibility == store.VisibilityMarket,
+				OwnerOnly: reported && a.s.onlyForOwner(mo), Undecided: reported && a.s.undecided(mo)}
 			if !m.OwnerOnly {
 				m.NotOffered = notOffered[m.ID]
 			}

@@ -306,6 +306,27 @@ func TestAccountCreditsStopWhatIsNotServed(t *testing.T) {
 	}
 }
 
+// A paused model that is on the market is an offer that comes back with the end of the pause, so the button is there for it alone,
+// also when its device is away.
+func TestAccountCreditsStopAPausedOffer(t *testing.T) {
+	e, _, bob, _, seller, _ := creditsPageEnv(t, false)
+	e.ownerKey("bob.old", store.KindNode, seller) // never connected
+	const hidden, back = `<div id="stop-all" hidden>`, "When the pause ends, strangers can use it for credits again."
+	for _, l := range [][2]string{{"bob.tv", "clip"}, {"bob.old", "stub-embed"}} {
+		if r := e.do("PUT", "/v1/listings", adminKey, fmt.Appendf(nil, `{"node":%q,"model":%q,"visibility":"market","enabled":false}`, l[0], l[1])); r.status != 200 {
+			t.Fatalf("pause: %d %s", r.status, r.body)
+		}
+		_, page := bob.get("/account/credits")
+		if strings.Contains(page, hidden) || strings.Count(page, back) != 1 || strings.Count(page, "data-paused data-stands") != 1 {
+			t.Errorf("%s on %s is the only offer: %s", l[1], l[0], text(page))
+		}
+		res, _ := bob.form("/account/credits/stop", bob.csrf("/account/credits"), url.Values{})
+		if _, page = bob.get(res.Header.Get("Location")); !strings.Contains(page, hidden) || strings.Contains(page, back) || !strings.Contains(page, "(still paused)") {
+			t.Errorf("afterwards: %s", text(page))
+		}
+	}
+}
+
 // The market page and the key list have the offers until the button is used and not once more, and no browser keeps the page.
 func TestStoppedOffersLeaveTheMarketAtOnce(t *testing.T) {
 	e, _, bob, buyer, _, _ := creditsPageEnv(t, false)

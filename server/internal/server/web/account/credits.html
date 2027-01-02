@@ -47,9 +47,9 @@
   {{if .Models}}<ul class="items stack">{{range .Models}}{{$m := .}}
     <li id="{{.ID}}">
       <div class="name">{{.Model}}</div>
-      {{if .Paused}}<p class="muted small" data-paused>Paused: nobody can use it now, not even you. {{if .Priced}}Sharing it with the switch below ends the pause, and so does <code>"enabled": true</code> in <code>PUT /v1/listings</code>.{{else}}<code>"enabled": true</code> in <code>PUT /v1/listings</code> brings it back.{{end}}</p>{{end}}
+      {{if .Paused}}<p class="muted small" data-paused{{if .Stands}} data-stands{{end}}>Paused: nobody can use it now, not even you.{{if and .Stands (not .OwnerOnly)}} When the pause ends, strangers can use it for credits again.{{end}} {{if .Priced}}Sharing it with the switch below ends the pause, and so does <code>"enabled": true</code> in <code>PUT /v1/listings</code>.{{else}}<code>"enabled": true</code> in <code>PUT /v1/listings</code> brings it back.{{end}}</p>{{end}}
       {{if .OwnerOnly}}<p class="muted small">{{if .Paused}}{{$.OnlySigned}}{{else}}{{$.OnlyYou}}{{end}}</p>
-      {{if .Shared}}<form method="post" action="/account/credits/share">
+      {{if .Shared}}<form method="post" action="/account/credits/share" data-stands>
         <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="node" value="{{$dev.Full}}"><input type="hidden" name="model" value="{{.Model}}">
         <p class="muted small">Sharing is switched on for it, but has no effect.</p>
         <button type="submit" name="on" value="0" class="ghost">Switch sharing off<span class="sr"> for {{.Model}} on {{$dev.Name}}</span></button>

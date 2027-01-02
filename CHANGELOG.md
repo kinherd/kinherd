@@ -40,7 +40,7 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 **The market**
 
 - New public page `/public/market`: which models other people's devices offer now, what each does, how many devices offer it, and the lowest and suggested price for a small, medium and large request.
-- The page explains that credits are never money, that owners set prices, that your own devices cost nothing, what share the hub keeps, and how to use or offer a device.
+- The page explains that credits are never money, that owners set prices, that your own devices cost nothing, what the fee is, and how to use or offer a device.
 - The benchmark registry links to the market page when the hub has credits switched on. Hosts that show only the website have the page too.
 - A chat model on a node that cannot answer sealed chats is no longer shown as on offer.
 - After 5 requests in 10 minutes that reached a stranger's device and cost nothing, because of the one who sent them, the device is not offered to that account until the first of them is 10 minutes old. The answer says why and when to try again. Your own devices and your groups are not affected.
@@ -50,7 +50,7 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 - The page Credits says why one of your models is not offered to others, and so does `notOffered` in `GET /v1/listings`.
 - Credits page: you can report a use between you and another account for 90 days, with a reason from a short list. An operator looks at it. A report only informs: it gives no credits back, and the other person does not see it.
 - Programs report a request with `POST /v1/credits/reports` or `kinherd.report()` in Python, with the key that made it.
-- Credits page: one button, "Stop offering all my devices", ends what strangers can use for credits on all your devices, also on one that is away or resting and for a model that is paused. A running request still ends and is paid, and your prices are kept. What you share in groups stays shared. Programs use `POST /v1/credits/stop`.
+- Credits page: one button, "Stop offering all my devices", ends what strangers can use for credits on all your devices, also on one that is away or resting and for a model that is paused. A running request still ends and is paid, and your prices are kept. What you share in groups stays shared. The button is there as long as an offer stands, also when a paused model is the only one. Programs use `POST /v1/credits/stop`.
 - Beside the switches, the page says that people on the same network cannot use a device for credits, when earnings can be spent, and what is taken out of each payment.
 - A browser asks for the market page and `GET /public/v1/market` each time instead of keeping them for 5 minutes, so an offer that ended is gone at the next look.
 - Credits says in the history which uses cost nothing and have no line there, for example a request that was refused or got no answer. There is nothing to report for them.

@@ -216,7 +216,7 @@ func (n *Node) activate() {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	serving := n.serving.Load()
-	for _, l := range n.chatsLocked() {
+	for _, l := range slices.Backward(n.chatsLocked()) { // config.json's first: a package's model leaves them their memory
 		l.SetActive((serving || l.KeepLoadedWhenPaused) && n.offersLocked(l))
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -388,6 +389,68 @@ func TestChatMemory(t *testing.T) {
 		serves(n, false)
 		wait(t, "the pause", func() bool { return a.Status().State == llm.StateUnloaded && b.Status().State == llm.StateUnloaded })
 	}
+}
+
+// runEntry runs the config.json entry i until the test ends (chatNode runs the packages only).
+func runEntry(t *testing.T, n *Node, i int) *llm.Server {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); n.llms[i].Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+	return n.llms[i]
+}
+
+// A model of config.json is not checked, so a package's model that starts with it and does not fit beside it waits.
+func TestChatMemoryBesideConfigEntry(t *testing.T) {
+	oldTotal, oldFree := totalMB, availableMB
+	t.Cleanup(func() { totalMB, availableMB = oldTotal, oldFree })
+	totalMB, availableMB = func() int { return 8000 }, func() int { return 7900 }
+	model := filepath.Join(t.TempDir(), "x.gguf")
+	if err := os.WriteFile(model, []byte("GGUF x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var entries []llm.Config
+	for i := range 1000 { // so many that a package woken before them would be checked before x is on
+		entries = append(entries, llm.Config{ID: fmt.Sprint("idle-", i), Model: model})
+	}
+	n := chatNode(t, append(entries, llm.Config{ID: "x", Model: model, Binary: testExe(t), Sandbox: "off", MemoryMB: 5000}),
+		map[string]map[string][]byte{"chat-a": chatPackage(t, "chat-a", "1.0", seedKey(200), map[string]any{"memoryMB": 5000})})
+	x := runEntry(t, n, len(entries))
+	a, _ := n.chat("chat-a")
+	settled := func(l *llm.Server) bool {
+		s := l.Status().State
+		return s == llm.StateLoaded || s == llm.StateError
+	}
+	for i := range 15 {
+		serves(n, true)
+		wait(t, "both starts", func() bool { return settled(x) && settled(a) })
+		if sx, sa := x.Status(), a.Status(); sx.State != llm.StateLoaded || sa.PID != 0 || !strings.Contains(sa.Error, "needs 5000 MB") {
+			t.Fatalf("start %d: the entry %+v, the package %+v", i+1, sx, sa)
+		}
+		serves(n, false)
+		wait(t, "the pause", func() bool { return x.Status().State == llm.StateUnloaded && a.Status().State == llm.StateUnloaded })
+	}
+}
+
+// An entry that cannot start, a url server and the entry behind a package keep no memory from a package's model.
+func TestChatMemoryBesideEntriesThatNeedNone(t *testing.T) {
+	oldTotal, oldFree := totalMB, availableMB
+	t.Cleanup(func() { totalMB, availableMB = oldTotal, oldFree })
+	totalMB, availableMB = func() int { return 8000 }, func() int { return 7900 }
+	oldNew := newServer
+	newServer = func(c llm.Config, log *slog.Logger) *llm.Server {
+		l := llm.New(c, log)
+		l.MaxBackoff = time.Second
+		return l
+	}
+	t.Cleanup(func() { newServer = oldNew })
+	n := chatNode(t, []llm.Config{{ID: "x", Model: filepath.Join(t.TempDir(), "gone.gguf"), Binary: testExe(t), Sandbox: "off", MemoryMB: 5000},
+		{ID: "y", URL: "http://127.0.0.1:1", MemoryMB: 5000}, {ID: "chat-a", Model: "/a.gguf", MemoryMB: 5000}},
+		map[string]map[string][]byte{"chat-a": chatPackage(t, "chat-a", "1.0", seedKey(200), map[string]any{"memoryMB": 5000})})
+	runEntry(t, n, 0)
+	serves(n, true)
+	ready(t, n, "chat-a")
 }
 
 func alive(pid int) bool { return syscall.Kill(pid, 0) == nil }

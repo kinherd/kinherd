@@ -161,6 +161,7 @@ func New(paths config.Paths, s config.Settings, creds *config.Credentials, log *
 		seen[c.ID] = true
 		n.llms = append(n.llms, n.newLLM(c, llm.PinFileName))
 	}
+	n.chatMemory.First = n.llms
 	return n, nil
 }
 
